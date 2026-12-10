@@ -1,15 +1,5 @@
-import os
-import sys
-
-# Ensure path is set correctly
-sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
-
-# Import necessary utility functions
 import time
 
-from utils.ColorScheme import ColorScheme
-
-cs = ColorScheme()
 
 def execute_keyword_query(query, cursor, limit):
     """
