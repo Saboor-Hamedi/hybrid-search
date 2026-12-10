@@ -15,6 +15,7 @@ from typing import Dict, List, Literal
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.wsgi import WSGIMiddleware
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 sys.path.append(os.path.dirname(__file__))
@@ -416,4 +417,15 @@ def chat_endpoint(request: ChatRequest):
 from core import flask_app as _flask_module
 
 _flask_module.MOUNTED_IN_FASTAPI = True
+_INDEX_HTML_PATH = Path(__file__).resolve().parent / "frontend" / "templates" / "index.html"
+
+
+@app.get("/", include_in_schema=False)
+def root_frontend():
+    return HTMLResponse(
+        content=_INDEX_HTML_PATH.read_text(encoding="utf-8"),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
+
+
 app.mount("/", WSGIMiddleware(_flask_module.app))
