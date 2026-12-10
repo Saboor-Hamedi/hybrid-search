@@ -1,4 +1,4 @@
-sentence-transformers==5.1.1
+    sentence-transformers==5.1.1
 langchain-text-splitters==0.3.11
 python-bidi==0.6.7
 arabic-reshaper==3.0.0
