@@ -14,7 +14,7 @@ from typing import Dict, List, Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.middleware.wsgi import WSGIMiddleware
 from pydantic import BaseModel, Field
 
 sys.path.append(os.path.dirname(__file__))
@@ -411,6 +411,9 @@ def chat_endpoint(request: ChatRequest):
     }
 
 
-@app.get("/")
-def root():
-    return RedirectResponse("/docs")
+# Mount the Flask Hybrid Search UI & arXiv Fetch/Embed routes at `/` so running
+# `uvicorn src.core.app:app --host 127.0.0.1 --port 8000 --reload` serves everything on one port.
+from core import flask_app as _flask_module
+
+_flask_module.MOUNTED_IN_FASTAPI = True
+app.mount("/", WSGIMiddleware(_flask_module.app))

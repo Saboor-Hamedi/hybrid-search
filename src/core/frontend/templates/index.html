@@ -195,6 +195,46 @@
     .an-table th, .an-table td { padding: 5px 4px; border-bottom: 1px solid var(--border); text-align: left; }
     .an-table th { color: var(--muted); }
     .win-row { color: var(--emerald); font-weight: 700; }
+
+    /* arXiv Fetch & Embed Modal */
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 80; background: rgba(15, 23, 42, 0.55);
+      backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; padding: 18px;
+    }
+    .modal-backdrop.hidden { display: none; }
+    .modal-card {
+      width: 100%; max-width: 880px; max-height: 86vh; background: var(--surface);
+      border: 1px solid var(--border); border-radius: 16px; display: flex; flex-direction: column;
+      overflow: hidden; box-shadow: 0 24px 60px -12px rgba(0, 0, 0, 0.35);
+    }
+    .modal-head {
+      padding: 14px 18px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .modal-head h2 { margin: 0; font-size: 15px; font-weight: 700; }
+    .modal-toolbar {
+      padding: 12px 18px; border-bottom: 1px solid var(--border);
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--surface-soft);
+    }
+    .modal-input {
+      flex: 1; min-width: 200px; border: 1px solid var(--border); background: var(--surface);
+      color: var(--text); border-radius: 9px; padding: 7px 11px; font-size: 13px; outline: none;
+    }
+    .modal-input:focus { border-color: var(--accent); }
+    .modal-body { flex: 1; overflow-y: auto; padding: 12px 18px; display: flex; flex-direction: column; gap: 10px; }
+    .arxiv-item {
+      display: flex; gap: 10px; align-items: flex-start; padding: 11px 12px;
+      border: 1px solid var(--border); border-radius: 11px; background: var(--surface);
+    }
+    .arxiv-item-body { flex: 1; min-width: 0; }
+    .arxiv-title { font-size: 13.5px; font-weight: 600; line-height: 1.4; margin: 0 0 4px; }
+    .arxiv-meta { font-size: 11.5px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+    .arxiv-abs { font-size: 12.5px; color: var(--muted); line-height: 1.5; margin: 0; }
+    .arxiv-actions { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+    .modal-foot {
+      padding: 10px 18px; border-top: 1px solid var(--border); background: var(--surface-soft);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px;
+    }
   </style>
 </head>
 <body>
@@ -205,6 +245,7 @@
       <span>Hybrid Search</span>
     </div>
     <div class="top-actions">
+      <button class="chip-btn" id="open-arxiv-btn">arXiv Fetch & Embed</button>
       <button class="chip-btn" id="new-chat-btn">New Chat</button>
       <button class="chip-btn" id="toggle-an-btn">Analytics</button>
       <button class="chip-btn" id="theme-btn">Dark</button>
@@ -643,6 +684,211 @@ document.getElementById("export-csv-btn").onclick = () => {
   a.download = `retrieval_analytics_${activeTurn.mode}.csv`;
   a.click();
 };
+
+// ===== arXiv Fetch, Clean & Embed Modal =====
+window.addEventListener("DOMContentLoaded", () => {
+const arxivModal = document.getElementById("arxiv-modal");
+const arxivForm = document.getElementById("arxiv-search-form");
+const arxivQueryEl = document.getElementById("arxiv-query");
+const arxivCatEl = document.getElementById("arxiv-cat");
+const arxivPdfToggle = document.getElementById("arxiv-pdf-toggle");
+const arxivListEl = document.getElementById("arxiv-list");
+const arxivStatusEl = document.getElementById("arxiv-status");
+const arxivDbCountEl = document.getElementById("arxiv-db-count");
+const arxivEmbedSelBtn = document.getElementById("arxiv-embed-selected");
+
+let arxivResults = [];
+let arxivSelected = new Set();
+
+async function refreshDbCount() {
+  try {
+    const r = await fetch("/api/db/stats");
+    const d = await r.json();
+    if (typeof d.total_db_docs === "number") {
+      arxivDbCountEl.textContent = `DB Docs: ${d.total_db_docs.toLocaleString()}`;
+    }
+  } catch {}
+}
+
+function updateEmbedSelectedBtn() {
+  const n = arxivSelected.size;
+  arxivEmbedSelBtn.disabled = n === 0;
+  arxivEmbedSelBtn.textContent = n > 0 ? `Clean & Embed Selected (${n})` : "Clean & Embed Selected";
+}
+
+function renderArxivResults() {
+  if (!arxivResults.length) {
+    arxivListEl.innerHTML = `<div style="text-align:center; padding:28px; color:var(--muted); font-size:13px;">Search arXiv by topic or category, then click <strong>Clean & Embed</strong> to run the Python cleaning + MiniLM embedding pipeline into PostgreSQL.</div>`;
+    updateEmbedSelectedBtn();
+    return;
+  }
+  arxivListEl.innerHTML = arxivResults.map((p, idx) => {
+    const checked = arxivSelected.has(p.arxiv_id) ? "checked" : "";
+    const esc = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return `
+      <div class="arxiv-item">
+        <input type="checkbox" data-ax="${esc(p.arxiv_id)}" ${checked} style="margin-top:4px; width:15px; height:15px; accent-color:#2563eb; cursor:pointer;" />
+        <div class="arxiv-item-body">
+          <div class="arxiv-title">${esc(p.title)}</div>
+          <div class="arxiv-meta">
+            <span class="meta-pill accent">arXiv:${esc(p.arxiv_id)}</span>
+            <span>${esc((p.authors || []).slice(0, 3).join(", "))}</span>
+            <span>${esc(p.published)}</span>
+            <span>${esc((p.categories || []).slice(0, 2).join(" · "))}</span>
+          </div>
+          <p class="arxiv-abs">${esc((p.summary || "").slice(0, 260))}${p.summary && p.summary.length > 260 ? "…" : ""}</p>
+        </div>
+        <div class="arxiv-actions">
+          <button type="button" class="chip-btn active" data-ingest-idx="${idx}">Clean & Embed</button>
+          <a href="${esc(p.pdf_url)}" target="_blank" rel="noopener" class="chip-btn" style="text-align:center; text-decoration:none;">Open PDF</a>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  arxivListEl.querySelectorAll("input[data-ax]").forEach((cb) => {
+    cb.addEventListener("change", () => {
+      const id = cb.getAttribute("data-ax");
+      if (cb.checked) arxivSelected.add(id);
+      else arxivSelected.delete(id);
+      updateEmbedSelectedBtn();
+    });
+  });
+
+  arxivListEl.querySelectorAll("button[data-ingest-idx]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const idx = Number(btn.getAttribute("data-ingest-idx"));
+      const paper = arxivResults[idx];
+      if (!paper) return;
+      await ingestPapers([paper], btn);
+    });
+  });
+  updateEmbedSelectedBtn();
+}
+
+async function runArxivSearch() {
+  const q = arxivQueryEl.value.trim();
+  const cat = arxivCatEl.value;
+  arxivStatusEl.textContent = "Searching arXiv…";
+  arxivListEl.innerHTML = `<div style="text-align:center; padding:28px; color:var(--muted); font-size:13px;">Fetching papers from arXiv…</div>`;
+  try {
+    const url = `/api/arxiv/search?q=${encodeURIComponent(q)}&category=${encodeURIComponent(cat)}&max_results=12`;
+    const r = await fetch(url);
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "Search failed");
+    arxivResults = d.papers || [];
+    arxivSelected.clear();
+    if (typeof d.total_db_docs === "number") {
+      arxivDbCountEl.textContent = `DB Docs: ${d.total_db_docs.toLocaleString()}`;
+    }
+    arxivStatusEl.textContent = `Found ${arxivResults.length} paper(s).`;
+    renderArxivResults();
+  } catch (err) {
+    arxivStatusEl.textContent = `Error: ${err.message}`;
+    arxivListEl.innerHTML = `<div style="text-align:center; padding:24px; color:#ef4444; font-size:13px;">${err.message}</div>`;
+  }
+}
+
+async function ingestPapers(papers, triggerBtn = null) {
+  const downloadPdf = arxivPdfToggle.checked;
+  const origText = triggerBtn ? triggerBtn.textContent : "";
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = "Embedding…";
+  }
+  arxivEmbedSelBtn.disabled = true;
+  arxivStatusEl.textContent = `Downloading, cleaning & embedding ${papers.length} paper(s) into PostgreSQL…`;
+  try {
+    const r = await fetch("/api/arxiv/ingest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ papers, download_pdf: downloadPdf }),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "Ingestion failed");
+    if (typeof d.total_db_docs === "number") {
+      arxivDbCountEl.textContent = `DB Docs: ${d.total_db_docs.toLocaleString()}`;
+    }
+    arxivStatusEl.textContent = `Embedded ${d.chunks_inserted} chunks from ${d.papers_ingested} paper(s) in ${(d.latency_ms / 1000).toFixed(1)}s! Ready to search.`;
+    if (triggerBtn) {
+      triggerBtn.textContent = `✓ +${d.chunks_inserted}`;
+    }
+  } catch (err) {
+    arxivStatusEl.textContent = `Ingestion error: ${err.message}`;
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origText;
+    }
+  } finally {
+    updateEmbedSelectedBtn();
+  }
+}
+
+document.getElementById("open-arxiv-btn").onclick = () => {
+  arxivModal.classList.remove("hidden");
+  refreshDbCount();
+  if (!arxivResults.length) runArxivSearch();
+};
+document.getElementById("close-arxiv-btn").onclick = () => arxivModal.classList.add("hidden");
+arxivModal.addEventListener("click", (e) => {
+  if (e.target === arxivModal) arxivModal.classList.add("hidden");
+});
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !arxivModal.classList.contains("hidden")) {
+    arxivModal.classList.add("hidden");
+  }
+});
+arxivForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  runArxivSearch();
+});
+arxivEmbedSelBtn.onclick = () => {
+  const chosen = arxivResults.filter((p) => arxivSelected.has(p.arxiv_id));
+  if (chosen.length) ingestPapers(chosen);
+};
+});
 </script>
+
+<!-- arXiv Fetch, Clean & Embed Modal -->
+<div class="modal-backdrop hidden" id="arxiv-modal" role="dialog" aria-modal="true" aria-label="arXiv Fetch and Embed">
+  <div class="modal-card">
+    <div class="modal-head">
+      <div style="display:flex; align-items:center; gap:10px;">
+        <h2>arXiv Fetch, Clean & Embed</h2>
+        <span class="meta-pill accent" id="arxiv-db-count">DB Docs: —</span>
+      </div>
+      <button type="button" class="chip-btn" id="close-arxiv-btn">Close (Esc)</button>
+    </div>
+
+    <form class="modal-toolbar" id="arxiv-search-form">
+      <input class="modal-input" id="arxiv-query" placeholder="Search arXiv (e.g. hybrid search, retrieval augmented generation, transformers)..." />
+      <select class="ctrl-select" id="arxiv-cat">
+        <option value="">All Categories</option>
+        <option value="cs.IR" selected>Info Retrieval (cs.IR)</option>
+        <option value="cs.AI">AI (cs.AI)</option>
+        <option value="cs.LG">Machine Learning (cs.LG)</option>
+        <option value="cs.CL">NLP (cs.CL)</option>
+        <option value="cs.CV">Computer Vision (cs.CV)</option>
+        <option value="cs.DB">Databases (cs.DB)</option>
+        <option value="stat.ML">Stat ML (stat.ML)</option>
+        <option value="math">Math</option>
+        <option value="physics">Physics</option>
+        <option value="q-bio">Biology</option>
+      </select>
+      <label style="display:inline-flex; align-items:center; gap:5px; font-size:12px; color:var(--muted); cursor:pointer;">
+        <input type="checkbox" id="arxiv-pdf-toggle" checked style="accent-color:#2563eb;" />
+        Full PDF
+      </label>
+      <button type="submit" class="chip-btn active">Search arXiv</button>
+    </form>
+
+    <div class="modal-body" id="arxiv-list"></div>
+
+    <div class="modal-foot">
+      <span id="arxiv-status" style="color:var(--muted);">Ready to fetch from arXiv.</span>
+      <button type="button" class="chip-btn active" id="arxiv-embed-selected" disabled>Clean & Embed Selected</button>
+    </div>
+  </div>
+</div>
 </body>
 </html>

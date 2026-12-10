@@ -34,6 +34,7 @@ load_dotenv(REPO_ROOT / ".env")
 
 FASTAPI_URL = os.getenv("FASTAPI_URL", "http://127.0.0.1:8000").rstrip("/")
 MODEL_NAME = os.getenv("EMBEDDER_MODEL") or "paraphrase-multilingual-MiniLM-L12-v2"
+MOUNTED_IN_FASTAPI = False
 
 app = Flask(
     __name__,
@@ -361,28 +362,38 @@ def api_chat():
         return jsonify({"error": "Query is required"}), 400
 
     try:
-        try:
-            resp = requests.post(
-                f"{FASTAPI_URL}/chat",
-                json={"query": query, "mode": mode, "alpha": alpha, "top_k": top_k, "rag": use_rag},
-                timeout=35,
+        if MOUNTED_IN_FASTAPI:
+            from core.app import ChatRequest, chat_endpoint
+
+            data = chat_endpoint(
+                ChatRequest(query=query, mode=mode, alpha=alpha, top_k=top_k, rag=use_rag)
             )
-            resp.raise_for_status()
-            data = resp.json()
             results = data.get("sources", [])
             latency_ms = float(data.get("latency_ms", 0.0))
             answer = data.get("answer")
-        except Exception:
-            sdata = _direct_search(query, mode, alpha, page=1, page_size=top_k)
-            results = sdata.get("results", [])
-            latency_ms = float(sdata.get("stats", {}).get("query_time_ms", 0.0))
-            answer = None
-            if use_rag and results:
-                bullets = [
-                    f"- [Doc {r['doc_id']}] {r['content'][:240].strip()}..."
-                    for r in results[:3]
-                ]
-                answer = "Grounded summary from top PostgreSQL passages:\n" + "\n".join(bullets)
+        else:
+            try:
+                resp = requests.post(
+                    f"{FASTAPI_URL}/chat",
+                    json={"query": query, "mode": mode, "alpha": alpha, "top_k": top_k, "rag": use_rag},
+                    timeout=35,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                results = data.get("sources", [])
+                latency_ms = float(data.get("latency_ms", 0.0))
+                answer = data.get("answer")
+            except Exception:
+                sdata = _direct_search(query, mode, alpha, page=1, page_size=top_k)
+                results = sdata.get("results", [])
+                latency_ms = float(sdata.get("stats", {}).get("query_time_ms", 0.0))
+                answer = None
+                if use_rag and results:
+                    bullets = [
+                        f"- [Doc {r['doc_id']}] {r['content'][:240].strip()}..."
+                        for r in results[:3]
+                    ]
+                    answer = "Grounded summary from top PostgreSQL passages:\n" + "\n".join(bullets)
 
         for r in results:
             r["content_highlighted"] = highlight_terms(r.get("content", ""), query)
@@ -420,16 +431,19 @@ def api_search():
     if not query:
         return jsonify({"error": "Query is required"}), 400
     try:
-        try:
-            resp = requests.post(
-                f"{FASTAPI_URL}/search",
-                json={"query": query, "mode": mode, "alpha": alpha, "page": page, "page_size": page_size},
-                timeout=15,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-        except Exception:
+        if MOUNTED_IN_FASTAPI:
             data = _direct_search(query, mode, alpha, page, page_size)
+        else:
+            try:
+                resp = requests.post(
+                    f"{FASTAPI_URL}/search",
+                    json={"query": query, "mode": mode, "alpha": alpha, "page": page, "page_size": page_size},
+                    timeout=15,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+            except Exception:
+                data = _direct_search(query, mode, alpha, page, page_size)
         for r in data.get("results", []):
             r["content_highlighted"] = highlight_terms(r.get("content", ""), query)
         return jsonify(data)
@@ -446,6 +460,8 @@ def api_compare():
     if not query:
         return jsonify({"error": "Query is required"}), 400
     try:
+        if MOUNTED_IN_FASTAPI:
+            return jsonify(_direct_compare(query, alpha, top_k=top_k))
         try:
             resp = requests.post(
                 f"{FASTAPI_URL}/compare",
@@ -458,6 +474,63 @@ def api_compare():
             return jsonify(_direct_compare(query, alpha, top_k=top_k))
     except Exception as exc:
         return jsonify({"error": str(exc)}), 500
+
+
+@app.route("/api/arxiv/search", methods=["GET"])
+def api_arxiv_search():
+    from core.ingestion.arxiv_ingestor import (
+        ARXIV_CATEGORIES,
+        get_db_document_count,
+        search_arxiv,
+    )
+
+    q = request.args.get("q", "").strip()
+    category = request.args.get("category", "").strip()
+    max_results = min(30, max(1, int(request.args.get("max_results", 12))))
+    try:
+        papers = search_arxiv(query=q, category=category, max_results=max_results)
+        return jsonify(
+            {
+                "papers": papers,
+                "categories": ARXIV_CATEGORIES,
+                "total_db_docs": get_db_document_count(),
+            }
+        )
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+
+
+@app.route("/api/arxiv/ingest", methods=["POST"])
+def api_arxiv_ingest():
+    from core.ingestion.arxiv_ingestor import ingest_arxiv_papers
+
+    payload = request.get_json(silent=True) or {}
+    download_pdf = bool(payload.get("download_pdf", True))
+    max_chunks = min(200, max(5, int(payload.get("max_chunks_per_paper", 80))))
+
+    papers = payload.get("papers")
+    if not isinstance(papers, list):
+        if payload.get("title") or payload.get("arxiv_id"):
+            papers = [payload]
+        else:
+            return jsonify({"error": "Provide at least one arXiv paper to ingest."}), 400
+
+    try:
+        result = ingest_arxiv_papers(
+            papers=papers,
+            download_pdf=download_pdf,
+            max_chunks_per_paper=max_chunks,
+        )
+        return jsonify(result)
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 500
+
+
+@app.route("/api/db/stats", methods=["GET"])
+def api_db_stats():
+    from core.ingestion.arxiv_ingestor import get_db_document_count
+
+    return jsonify({"total_db_docs": get_db_document_count()})
 
 
 @app.route("/", methods=["GET"])
